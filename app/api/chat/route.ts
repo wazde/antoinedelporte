@@ -25,8 +25,14 @@ function isRateLimited(ip: string): boolean {
   return entry.count > MAX_REQUESTS_PER_WINDOW;
 }
 
-async function callGroq(apiKey: string, model: string, messages: IncomingMessage[]) {
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+async function callOpenAICompatible(
+  url: string,
+  providerName: string,
+  apiKey: string,
+  model: string,
+  messages: IncomingMessage[],
+) {
+  const res = await fetch(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -48,7 +54,7 @@ async function callGroq(apiKey: string, model: string, messages: IncomingMessage
 
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
-    console.error(`[chat] Groq ${model} HTTP ${res.status}:`, errText.slice(0, 300));
+    console.error(`[chat] ${providerName} ${model} HTTP ${res.status}:`, errText.slice(0, 300));
     return { text: null, reason: `http_${res.status}` };
   }
 
@@ -153,7 +159,36 @@ export async function POST(request: Request) {
     const question = lastUser.content.trim().slice(0, 500);
     const reasons: string[] = [];
 
-    // 1. Groq (gratuit sans CB : ajoute GROQ_API_KEY sur Vercel)
+    // 1. Mistral (tier gratuit Experiment : ajoute MISTRAL_API_KEY sur Vercel)
+    const mistralKey = process.env.MISTRAL_API_KEY?.trim();
+    if (mistralKey) {
+      const mistralModels = process.env.MISTRAL_MODEL
+        ? [process.env.MISTRAL_MODEL.trim()]
+        : ["mistral-small-latest", "open-mistral-nemo"];
+
+      for (const model of mistralModels) {
+        const result = await callOpenAICompatible(
+          "https://api.mistral.ai/v1/chat/completions",
+          "Mistral",
+          mistralKey,
+          model,
+          messages,
+        );
+        if (result.text) {
+          const local = answerLocally(question, lang);
+          return NextResponse.json({
+            reply: result.text,
+            links: local.links,
+            mode: "live",
+            provider: "mistral",
+            model,
+          });
+        }
+        reasons.push(`mistral:${model}:${result.reason}`);
+      }
+    }
+
+    // 2. Groq (gratuit sans CB : ajoute GROQ_API_KEY sur Vercel)
     const groqKey = process.env.GROQ_API_KEY?.trim();
     if (groqKey) {
       const groqModels = process.env.GROQ_MODEL
@@ -161,7 +196,13 @@ export async function POST(request: Request) {
         : ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
 
       for (const model of groqModels) {
-        const result = await callGroq(groqKey, model, messages);
+        const result = await callOpenAICompatible(
+          "https://api.groq.com/openai/v1/chat/completions",
+          "Groq",
+          groqKey,
+          model,
+          messages,
+        );
         if (result.text) {
           const local = answerLocally(question, lang);
           return NextResponse.json({
@@ -219,7 +260,7 @@ export async function POST(request: Request) {
       }
     }
 
-    if (!groqKey && !geminiKey) reasons.push("no_key");
+    if (!mistralKey && !groqKey && !geminiKey) reasons.push("no_key");
 
     // 3. Fallback local instantané
     const local = answerLocally(question, lang);
