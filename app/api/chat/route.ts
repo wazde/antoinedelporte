@@ -13,6 +13,39 @@ const MAX_REQUESTS_PER_WINDOW = 15;
 const hits = new Map<string, { count: number; resetAt: number }>();
 
 let cachedDiscoveredModel: string | null = null;
+let cachedGroqModel: string | null = null;
+
+async function discoverGroqModel(apiKey: string): Promise<string | null> {
+  if (cachedGroqModel) return cachedGroqModel;
+  try {
+    const res = await fetch("https://api.groq.com/openai/v1/models", {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      data?: Array<{ id?: string; active?: boolean }>;
+    };
+    const candidates = (data.data ?? [])
+      .filter((m) => m.id && m.active !== false)
+      .map((m) => m.id!)
+      .filter((id) => !/whisper|tts|guard|safeguard|embed|orpheus|prompt-guard/i.test(id));
+
+    // Priorité aux meilleurs modèles conversationnels généraux
+    const preferred =
+      candidates.find((id) => /llama-4|llama-3\.3|qwen|gpt-oss/i.test(id)) ??
+      candidates.find((id) => /llama|mixtral|gemma/i.test(id)) ??
+      candidates[0] ??
+      null;
+
+    if (preferred) {
+      cachedGroqModel = preferred;
+      return preferred;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
 
 function isRateLimited(ip: string): boolean {
   const now = Date.now();
@@ -191,8 +224,12 @@ export async function POST(request: Request) {
     // 2. Groq (gratuit sans CB : ajoute GROQ_API_KEY sur Vercel)
     const groqKey = process.env.GROQ_API_KEY?.trim();
     if (groqKey) {
-      const groqModels = process.env.GROQ_MODEL
-        ? [process.env.GROQ_MODEL.trim()]
+      const discovered = process.env.GROQ_MODEL
+        ? process.env.GROQ_MODEL.trim()
+        : await discoverGroqModel(groqKey);
+
+      const groqModels = discovered
+        ? [discovered]
         : ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"];
 
       for (const model of groqModels) {
